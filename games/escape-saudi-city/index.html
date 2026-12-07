@@ -114,6 +114,7 @@ tr.me td{color:var(--gold)}
      <dt>Space</dt><dd>Hit zombies on foot, handbrake in a car</dd>
      <dt>Shift</dt><dd>Nitro (once you've bought it)</dd>
      <dt>C · M · J · V</dt><dd>Call your car · phone · job offers · switch camera</dd>
+     <dt>Drag · Q / R · wheel</dt><dd>Look around · turn camera · zoom</dd>
     </dl>
     <div class="row"><button class="pri" id="bNew">Start new run</button><button id="bCont" hidden>Continue</button></div>
    </div>
@@ -134,7 +135,7 @@ tr.me td{color:var(--gold)}
 {
 const $=s=>document.querySelector(s);
 const cv=$('#cv'),mini=$('#mini'),mctx=mini.getContext('2d');
-const T=48,N=76,DAY=150,PERMIT=75000;
+const T=48,N=76,PHASE=1200,PERMIT=75000; // day (05:00-20:00) and night (20:00-05:00) each last PHASE real seconds
 const ROAD=0,BLD=1,WALK=2,PARK=3,WALL=4,GATE=5,DUNE=6;
 if(!CanvasRenderingContext2D.prototype.roundRect)CanvasRenderingContext2D.prototype.roundRect=function(x,y,w,h){this.rect(x,y,w,h)};
 const cl=(v,a,b)=>v<a?a:v>b?b:v;
@@ -601,7 +602,8 @@ function renderPanel(){
   <dt>Night</dt><dd>From 20:00 to 05:00 sand zombies hunt you. Drive over them, hit them with Space, or sleep at a house.</dd>
   <dt>Sandstorm</dt><dd>Every 7th day: low visibility, buried roads, buried relics, 50% job bonus. Dunes slow normal cars until the next storm.</dd>
   <dt>Cars</dt><dd>E near any car to take it. C calls your own. Buy better ones at a mall.</dd>
-  <dt>Camera</dt><dd>V switches between the chase camera and an overhead view. On foot, W walks the way the camera faces.</dd></dl>`;
+  <dt>Camera</dt><dd>Drag the screen (or hold Q / R) to look around, scroll or pinch to zoom. V switches between the chase camera and an overhead view. On foot, W walks the way the camera faces. While driving, the camera swings back behind the car a few seconds after you let go.</dd>
+  <dt>Day & night</dt><dd>Daytime (05:00 to 20:00) and night (20:00 to 05:00) each last 20 real minutes.</dd></dl>`;
  $('#pbody').innerHTML=h;
 }
 $('#panel').addEventListener('click',e=>{
@@ -686,7 +688,7 @@ function updateHud(force){
 /* ---------- update ---------- */
 let saveT=0,stormNote=0;
 function update(dt){
- S.time+=dt/DAY;if(S.time>=1){S.time-=1;S.day++;newDay()}
+ S.time+=dt*(isNight()?9/24:15/24)/PHASE;if(S.time>=1){S.time-=1;S.day++;newDay()}
  const h=hour();if(h>=19.4&&h<19.5&&stormNote<S.day){stormNote=S.day;toast('Sunset. The sand zombies wake at 20:00.')}
  const inp=readInput();
  P.hitCd-=dt;P.swing-=dt;P.callCd-=dt;P.hurtT+=dt;
@@ -924,23 +926,38 @@ function ghoulMesh(){
 /* camera */
 const clamp01=v=>v<0?0:v>1?1:v;
 function setView(m){camMode=m||(camMode=='chase'?'top':'chase');try{localStorage.setItem('esc-saudi-cam',camMode)}catch(e){}toast(camMode=='chase'?'Chase camera':'Overhead camera')}
+const look={t:9,pitch:null,zoom:1};
+function lookBy(dx,dy){camYaw+=dx*.0065;const base=look.pitch??(P&&P.car?.4:.36);look.pitch=Math.max(.1,Math.min(1.25,base+dy*.004));look.t=0}
+{
+ const ptrs=new Map();let pinch=0;
+ cv.addEventListener('pointerdown',e=>{if(!started)return;cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});pinch=0});
+ cv.addEventListener('pointermove',e=>{const p=ptrs.get(e.pointerId);if(!p)return;
+  if(ptrs.size==2){const [a,b]=[...ptrs.values()];const d0=Math.hypot(a.x-b.x,a.y-b.y);p.x=e.clientX;p.y=e.clientY;const d1=Math.hypot(a.x-b.x,a.y-b.y);if(pinch)look.zoom=Math.max(.55,Math.min(2.2,look.zoom*d0/d1));pinch=1;return}
+  lookBy(e.clientX-p.x,e.clientY-p.y);p.x=e.clientX;p.y=e.clientY});
+ const up=e=>{ptrs.delete(e.pointerId)};cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+ cv.addEventListener('wheel',e=>{if(!started)return;e.preventDefault();look.zoom=Math.max(.55,Math.min(2.2,look.zoom*Math.exp(e.deltaY*.0012)))},{passive:false});
+ cv.addEventListener('contextmenu',e=>e.preventDefault());
+}
 function updateCamera(dt,now){
- const look=new THREE.Vector3();let want;
- if(!started){const t=now/1000*.05;want=new THREE.Vector3(42.5*T+Math.cos(t)*1000,480,33.5*T+Math.sin(t)*1000);look.set(42.5*T,200,33.5*T);focus={x:42.5*T+Math.cos(t)*400,y:33.5*T+Math.sin(t)*400};camera.position.copy(want);camera.lookAt(look);camPos=null;return}
+ const lk=new THREE.Vector3();let want;
+ if(!started){const t=now/1000*.05;want=new THREE.Vector3(42.5*T+Math.cos(t)*1000,480,33.5*T+Math.sin(t)*1000);lk.set(42.5*T,200,33.5*T);focus={x:42.5*T+Math.cos(t)*400,y:33.5*T+Math.sin(t)*400};camera.position.copy(want);camera.lookAt(lk);camPos=null;return}
  const c=P.car;focus={x:P.x,y:P.y};
+ look.t+=dt;
+ if(keys.has('q')){camYaw-=1.8*dt;look.t=0}if(keys.has('r')){camYaw+=1.8*dt;look.t=0}
+ const fx=Math.cos(camYaw),fy=Math.sin(camYaw);
  if(camMode=='chase'){
-  const inp=readInput();
-  if(c){const tgt=c.v<-60?c.a+Math.PI:c.a;camYaw+=angDiff(tgt,camYaw)*Math.min(1,dt*3)}
-  else if(inp.y<-.5&&Math.abs(inp.x)<.35)camYaw+=angDiff(P.a,camYaw)*Math.min(1,dt*2);
-  const dd=c?150+Math.min(60,Math.abs(c.v)*.1):100,hh=c?80:60;
-  const fx=Math.cos(camYaw),fy=Math.sin(camYaw);
-  let cx=P.x-fx*dd,cy=P.y-fy*dd,ch=hh,tz=c?18:26;
+  const inp=readInput(),free=look.t<2.5;
+  if(c&&!free&&Math.abs(c.v)>20){const tgt=c.v<-60?c.a+Math.PI:c.a;camYaw+=angDiff(tgt,camYaw)*Math.min(1,dt*3)}
+  else if(!c&&!free&&inp.y<-.5&&Math.abs(inp.x)<.35)camYaw+=angDiff(P.a,camYaw)*Math.min(1,dt*2);
+  if(!free&&look.pitch!=null){const def=c?.4:.36;look.pitch+=(def-look.pitch)*Math.min(1,dt*1.5);if(Math.abs(def-look.pitch)<.005)look.pitch=null}
+  const pit=look.pitch??(c?.4:.36),dd=(c?160+Math.min(60,Math.abs(c.v)*.1):105)*look.zoom,tz=c?18:26;
+  let cx=P.x-fx*dd*Math.cos(pit),cy=P.y-fy*dd*Math.cos(pit),ch=tz+dd*Math.sin(pit);
   let s=1;for(let k=.1;k<=1.001;k+=.05){const x=P.x+(cx-P.x)*k,y=P.y+(cy-P.y)*k,z=tz+(ch-tz)*k;if(hAt(x,y)>z-6){s=Math.max(.1,k-.08);break}}
   if(s<1){cx=P.x+(cx-P.x)*s;cy=P.y+(cy-P.y)*s;ch=tz+(ch-tz)*s+30*(1-s)}
-  want=new THREE.Vector3(cx,ch,cy);look.set(P.x+fx*40,tz,P.y+fy*40);
- }else{camYaw=-Math.PI/2;want=new THREE.Vector3(P.x,760,P.y+170);look.set(P.x,0,P.y)}
- if(!camPos)camPos=want.clone();else camPos.lerp(want,1-Math.exp(-dt*7));
- camera.position.copy(camPos);camera.lookAt(look);
+  want=new THREE.Vector3(cx,ch,cy);lk.set(P.x+fx*40,tz,P.y+fy*40);
+ }else{want=new THREE.Vector3(P.x-fx*170*look.zoom,760*look.zoom,P.y-fy*170*look.zoom);lk.set(P.x,0,P.y)}
+ if(!camPos)camPos=want.clone();else camPos.lerp(want,1-Math.exp(-dt*(look.t<.2?14:7)));
+ camera.position.copy(camPos);camera.lookAt(lk);
 }
 
 /* environment */
